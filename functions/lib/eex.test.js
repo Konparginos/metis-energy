@@ -13,7 +13,7 @@ const tar = (files) => Buffer.concat([...files.flatMap(([name, data]) => {
 }), Buffer.alloc(1024)]);
 
 const HEAD = 'TrdDate,Cmdty,Area,ShortCode,Maturity,InstrumenISIN,ProductType,ExpiryDate,Currency,UOM,Px,Tm,UpdtAct,CreationTm';
-const row = (d, code, mat, px) => `${d},X,X,${code},${mat},ISIN,Future,${d},EUR,MWh,${px},T,NEW,T`;
+const row = (d, code, mat, px, tm = 'T', act = 'NEW') => `${d},X,X,${code},${mat},ISIN,Future,${d},EUR,MWh,${px},${tm},${act},T`;
 
 test('EEX month archive: front TTF month, Greek month and year, environmental files ignored, date range respected', () => {
   const t = tar([
@@ -30,4 +30,16 @@ test('EEX month archive: front TTF month, Greek month and year, environmental fi
 
 test('daily settlements replace the month\'s single monthly value', () => {
   assert.deepEqual(mergeDaily({ '2026-09': 40, '2026-10': 41 }, { '2026-10-27': 30.9 }), { '2026-09': 40, '2026-10-27': 30.9 });
+});
+
+test('EEX CHANGE rows correct a settlement, also from a later day file, without hijacking the front month', () => {
+  const t = tar([
+    ['spr/2026/02/SettlementNATGASDerivatives_TTF_Future_20260204.csv.gz', gzipSync([HEAD,
+      row('2026-02-04', 'G3BM', '202603', 30, '2026-02-04T16:56:54Z'), row('2026-02-04', 'G3BM', '202603', 31, '2026-02-04T17:10:00Z', 'CHANGE'),
+      row('2026-02-04', 'G3BM', '202604', 28, '2026-02-04T16:56:54Z')].join('\n'))],
+    ['spr/2026/02/SettlementNATGASDerivatives_TTF_Future_20260205.csv.gz', gzipSync([HEAD,
+      row('2026-02-04', 'G3BM', '202604', 27.5, '2026-02-05T12:33:21Z', 'CHANGE'), row('2026-02-04', 'G3BM', '202603', 32, '2026-02-05T12:33:21Z', 'CHANGE'),
+      row('2026-02-05', 'G3BM', '202603', 33, '2026-02-05T16:50:00Z')].join('\n'))],
+  ]);
+  assert.deepEqual(pricesFromTar(t, '2026-02-01', '2026-02-28').ttf, { '2026-02-04': 32, '2026-02-05': 33 });
 });

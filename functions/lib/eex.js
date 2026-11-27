@@ -26,6 +26,8 @@ export function untar(buf) {
 }
 
 // Settlement file text → { 'YYYY-MM-DD': { maturity, px } } for one contract code, choosing the maturity by `pick`.
+// EEX republishes a corrected price as an extra row (UpdtAct CHANGE, later Tm): the latest Tm wins.
+// Several files may be passed joined together; their repeated header lines never match a ShortCode.
 export function settlementFor(csv, code, pick) {
   const [head, ...lines] = csv.trim().split(/\r?\n/);
   const col = Object.fromEntries(head.split(',').map((h, i) => [h.trim(), i]));
@@ -33,26 +35,32 @@ export function settlementFor(csv, code, pick) {
   for (const line of lines) {
     const c = line.split(',');
     if (c[col.ShortCode] !== code) continue;
-    const px = Number(c[col.Px]), mat = c[col.Maturity], day = c[col.TrdDate];
+    const px = Number(c[col.Px]), mat = c[col.Maturity], day = c[col.TrdDate], tm = c[col.Tm] || '';
     if (!Number.isFinite(px) || !/^\d{6}$/.test(mat) || (pick === 'dec' && !mat.endsWith('12'))) continue;
-    if (!out[day] || mat < out[day].maturity) out[day] = { maturity: mat, px };
+    const cur = out[day];
+    if (!cur || mat < cur.maturity || (mat === cur.maturity && tm >= cur.tm)) out[day] = { maturity: mat, px, tm };
   }
   return out;
 }
 
 // Reads a month's tar and returns { seriesId: { 'YYYY-MM-DD': px } } for the given date range.
+// All of a product's files are parsed together, so a correction published in a later day's file is weighed
+// against the original rows instead of overwriting that day with whatever maturity it happens to carry.
 export function pricesFromTar(tar, from, to) {
-  const out = {};
+  const texts = {};
   for (const { name, data } of untar(tar)) {
     const base = name.split('/').pop();
     const m = /^(.+)_(\d{4})(\d{2})(\d{2})\.csv(\.gz)?$/.exec(base);
     if (!m) continue;
     const day = `${m[2]}-${m[3]}-${m[4]}`;
     if (day < from || day > to) continue;
-    const specs = EEX_SERIES.filter((s) => s.file === m[1]);
-    if (!specs.length) continue;
-    const csv = (m[5] ? gunzipSync(data) : data).toString('utf8');
-    for (const s of specs) for (const [d, { px }] of Object.entries(settlementFor(csv, s.code, s.pick))) (out[s.id] ||= {})[d] = px;
+    if (!EEX_SERIES.some((s) => s.file === m[1])) continue;
+    (texts[m[1]] ||= []).push((m[5] ? gunzipSync(data) : data).toString('utf8').trim());
+  }
+  const out = {};
+  for (const s of EEX_SERIES) {
+    if (!texts[s.file]) continue;
+    for (const [d, { px }] of Object.entries(settlementFor(texts[s.file].join('\n'), s.code, s.pick))) (out[s.id] ||= {})[d] = px;
   }
   return out;
 }
