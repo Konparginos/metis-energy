@@ -1,6 +1,6 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { ArrowRight, ChartLineUp, Gauge, ChatsCircle, UploadSimple, CheckCircle, ShieldCheck, SignIn } from '@phosphor-icons/react';
+import { addDoc, collection, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { ArrowRight, ChartLineUp, Gauge, ChatsCircle, UploadSimple, CheckCircle, ShieldCheck, SignIn, X } from '@phosphor-icons/react';
 import { db } from './firebase.js';
 import { useT, loc } from './i18n.js';
 import { demoMarket, demoStats, SIGNALS } from './demo.js';
@@ -130,9 +130,27 @@ function usePhone() {
 // Cursor-following glow on cards: sets --mx/--my, CSS paints the light.
 const spot = (e) => { const r = e.currentTarget.getBoundingClientRect(); e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`); e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`); };
 
-export default function Landing({ open }) {
+// Admin-edited texts live in content/landing as { el: { 'h1': '…', 'pillars.1.0': '…' }, en: {…} }, keyed by path into L.
+// Only changed texts are stored; everything else falls back to L. Functions (texts with live numbers) stay in code.
+const flat = (o, p = '') => Object.entries(o).flatMap(([k, v]) => (typeof v === 'string' ? [[p + k, v]] : Array.isArray(v) ? flat(v, `${p}${k}.`) : []));
+function apply(base, over) {
+  const out = { ...base };
+  for (const [path, v] of Object.entries(over || {})) {
+    const ks = path.split('.'), last = ks.pop();
+    let cur = out;
+    for (const k of ks) { if (!Array.isArray(cur?.[k])) { cur = null; break; } cur = cur[k] = [...cur[k]]; }
+    if (cur && typeof cur[last] === 'string' && typeof v === 'string' && v.trim()) cur[last] = v;
+  }
+  return out;
+}
+
+export default function Landing({ open, edit }) {
   const t = useT();
-  const l = L[t.lang] || L.en;
+  const [over, setOver] = useState({});
+  const [draft, setDraft] = useState({}); // unsaved admin edits, { lang: { path: text } }
+  useEffect(() => onSnapshot(doc(db, 'content', 'landing'), (s) => setOver(s.data() || {}), () => {}), []);
+  const base = L[t.lang] || L.en;
+  const l = useMemo(() => apply(base, { ...over[t.lang], ...draft[t.lang] }), [base, over, draft, t.lang]);
   const { lang } = useContext(ChromeCtx);
   const root = useRef();
   const [scrolled, setScrolled] = useState(false);
@@ -147,7 +165,8 @@ export default function Landing({ open }) {
   }, []);
 
   return (
-    <div className="landing" ref={root}>
+    <div className={`landing${edit ? ' editing' : ''}`} ref={root}>
+      {edit && <TextEditor lang={t.lang in L ? t.lang : 'en'} over={over} draft={draft[t.lang] || {}} setDraft={(d) => setDraft({ ...draft, [t.lang]: d })} />}
       <header className={`l-nav${scrolled ? ' solid' : ''}`}>
         <div className="l-wrap l-nav-in">
           <a href="#top" className="l-logo" aria-label="metis"><Logo variant={phone ? (scrolled ? 'notagline' : 'notaglineReverse') : scrolled ? 'full' : 'reverse'} height={phone ? 28 : 40} /></a>
@@ -430,5 +449,58 @@ function Trial({ l }) {
         </div>
       </div>
     </section>
+  );
+}
+
+// Side panel for Metis admins at /site: every landing text as a field, live on the page while typing, Publish stores it.
+const GROUPS = { navPlatform: 'menu', eyebrow: 'hero', pillarsEyebrow: 'modules', demoEyebrow: 'demo', bmEyebrow: 'buyometer', trialEyebrow: 'trial', footer: 'footer' };
+const E = {
+  en: { title: 'Website texts', hint: 'Changes show on the page as you type. Publish puts them live for every visitor.', search: 'Search texts…', publish: 'Publish', discard: 'Discard', reset: 'Original', done: 'Published.', err: 'Could not publish. Check that you are signed in as a Metis admin, then try again.', close: 'Back to admin', unsaved: 'unpublished',
+    menu: 'Top menu', hero: 'Hero', modules: 'Modules', demo: 'Sample dashboard', buyometer: 'Buyometer', trial: 'Free trial and form', footer: 'Footer' },
+  el: { title: 'Κείμενα ιστοσελίδας', hint: 'Οι αλλαγές φαίνονται στη σελίδα καθώς γράφετε. Η Δημοσίευση τις κάνει ορατές σε όλους.', search: 'Αναζήτηση κειμένων…', publish: 'Δημοσίευση', discard: 'Απόρριψη', reset: 'Αρχικό', done: 'Δημοσιεύτηκε.', err: 'Η δημοσίευση απέτυχε. Ελέγξτε ότι έχετε συνδεθεί ως διαχειριστής της Metis και δοκιμάστε ξανά.', close: 'Πίσω στη διαχείριση', unsaved: 'μη δημοσιευμένες',
+    menu: 'Μενού', hero: 'Κεντρική ενότητα', modules: 'Ενότητες', demo: 'Δείγμα dashboard', buyometer: 'Buyometer', trial: 'Δοκιμή και φόρμα', footer: 'Υποσέλιδο' },
+};
+function TextEditor({ lang, over, draft, setDraft }) {
+  const e = E[lang];
+  const [q, setQ] = useState('');
+  const [msg, setMsg] = useState('');
+  const fields = useMemo(() => flat(L[lang]), [lang]);
+  const saved = over[lang] || {};
+  const cur = (k, v) => draft[k] ?? saved[k] ?? v;
+  const n = Object.keys(draft).length;
+  const shown = fields.filter(([k, v]) => !q || `${k} ${cur(k, v)}`.toLowerCase().includes(q.toLowerCase()));
+  const publish = async () => {
+    const def = Object.fromEntries(fields);
+    const next = Object.fromEntries(Object.entries({ ...saved, ...draft }).filter(([k, v]) => k in def && v.trim() && v !== def[k]));
+    try {
+      await setDoc(doc(db, 'content', 'landing'), { ...over, [lang]: next, updatedAt: serverTimestamp() });
+      setDraft({}); setMsg(e.done);
+    } catch { setMsg(e.err); }
+  };
+  return (
+    <aside className="l-edit" aria-label={e.title}>
+      <div className="l-edit-head"><b>{e.title} · {lang.toUpperCase()}</b><Link to="/admin/texts" className="l-edit-x" aria-label={e.close} title={e.close}><X size={18} /></Link></div>
+      <p className="fine">{e.hint}</p>
+      <input type="search" placeholder={e.search} value={q} onChange={(ev) => setQ(ev.target.value)} />
+      <div className="l-edit-list">
+        {shown.map(([k, v]) => {
+          const c = cur(k, v);
+          return (
+            <Fragment key={k}>
+              {GROUPS[k] && !q && <h4>{e[GROUPS[k]]}</h4>}
+              <div className={`l-edit-f${c !== v ? ' changed' : ''}`}>
+                <span><code>{k}</code>{c !== v && <button type="button" className="link" onClick={() => setDraft({ ...draft, [k]: v })}>{e.reset}</button>}</span>
+                <textarea aria-label={k} rows={c.length > 60 ? 3 : 1} value={c} onChange={(ev) => { setMsg(''); setDraft({ ...draft, [k]: ev.target.value }); }} />
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
+      <div className="l-edit-foot">
+        <button onClick={publish} disabled={!n}>{e.publish}{n ? ` (${n})` : ''}</button>
+        <button className="ghost" onClick={() => setDraft({})} disabled={!n}>{e.discard}</button>
+        {msg && <span className="fine" role="status">{msg}</span>}
+      </div>
+    </aside>
   );
 }

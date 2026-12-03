@@ -3,6 +3,7 @@ import { addDoc, collection, collectionGroup, deleteDoc, doc, getDoc, onSnapshot
 import { db } from './firebase.js';
 import { useT } from './i18n.js';
 import { SignalCard, Thread } from './Modules.jsx';
+import { Link } from './router.jsx';
 
 export const PAGES = ['privacy', 'terms', 'disclaimer'];
 
@@ -19,7 +20,7 @@ export function Texts() {
   };
   return (
     <form className="panel" onSubmit={save}>
-      <div className="row">{PAGES.map((p) => <button type="button" key={p} className={p === page ? 'chip on' : 'chip'} onClick={() => setPage(p)}>{t(p)}</button>)}</div>
+      <div className="row">{PAGES.map((p) => <button type="button" key={p} className={p === page ? 'chip on' : 'chip'} onClick={() => setPage(p)}>{t(p)}</button>)}<Link to="/site" className="chip">{t('siteTexts')}</Link></div>
       {f && (
         <>
           <label>{t('textEl')}<textarea rows="14" value={f.el} onChange={(e) => setF({ ...f, el: e.target.value })} /></label>

@@ -264,3 +264,16 @@
   .l-mini { padding: 8px; }
   .l-mini b { font-size: .95rem; }
 }
+
+/* Admin text editor (/site): fixed side panel; on wide screens the page makes room for it */
+.l-edit { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100%); z-index: 60; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -12px 0 32px #0B2A3A26; display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+.l-edit-head { display: flex; align-items: center; justify-content: space-between; }
+.l-edit-x { color: var(--ink); display: inline-flex; padding: 4px; }
+.l-edit .fine { margin: 0; }
+.l-edit-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+.l-edit h4 { margin: 12px 0 0; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--ochre-tx); }
+.l-edit-f span { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.l-edit-f textarea { width: 100%; min-height: 0; padding: 6px 8px; resize: vertical; font: inherit; font-size: .88rem; line-height: 1.4; field-sizing: content; }
+.l-edit-f.changed textarea { border-color: var(--ochre); box-shadow: 0 0 0 1px var(--ochre); }
+.l-edit-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+@media (min-width: 1100px) { .landing.editing { margin-right: 400px; } .landing.editing .l-nav { right: 400px; } }

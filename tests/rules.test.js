@@ -32,6 +32,10 @@ after(() => env.cleanup());
 test('signed-out visitors see only public settings and texts', async () => {
   await assertSucceeds(getDoc(doc(anon(), 'settings/app')));
   await assertSucceeds(getDoc(doc(anon(), 'content/privacy')));
+  await assertSucceeds(getDoc(doc(anon(), 'content/landing')));
+  await assertFails(setDoc(doc(anon(), 'content/landing'), { en: { h1: 'x' } }));
+  await assertFails(setDoc(doc(alice(), 'content/landing'), { en: { h1: 'x' } }));
+  await assertSucceeds(setDoc(doc(as('meg', { admin: true }), 'content/landing'), { en: { h1: 'x' } }));
   await assertFails(getDoc(doc(anon(), 'companies/A')));
   await assertFails(setDoc(doc(anon(), 'settings/app'), { authRequired: false }));
 });

@@ -74,6 +74,7 @@ export default function App() {
   else if (!seg[0] && !session) view = <Landing open={open} />; // public landing page with the trial request
   else if (seg[0] === 'login') view = session ? <Redirect to="/" /> : <Bare><Login /></Bare>;
   else if (!session && !open) view = <Redirect to="/login" />;
+  else if (isAdmin && seg[0] === 'site') view = <Landing open={open} edit />; // landing with the admin text editor
   else if (isAdmin && seg[0] === 'admin') view = <Admin seg={seg.slice(1)} />;
   else if (isAdmin) view = !seg[0] ? <Redirect to="/prices" /> : home ? <Member cid={home} role="owner" uid={session?.user.uid ?? 'open-mode'} slug={seg[0]} adminLink /> : null;
   else if (session.claims.cid) view = !seg[0] || seg[0] === 'admin' ? <Redirect to="/prices" /> : <Member cid={session.claims.cid} role={session.claims.role} uid={session.user.uid} slug={seg[0]} />;
