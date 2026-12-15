@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { ArrowLeft, ChartLineUp, Calculator, Signpost, ChatsCircle, Lightning, Scales, Database, ShieldCheck, UsersThree } from '@phosphor-icons/react';
+import { ArrowLeft, ChartLineUp, Calculator, Signpost, ChatsCircle, Lightning, Scales, Database, ShieldCheck, UsersThree, SunHorizon, TrendUp, Stack, Wallet, Receipt } from '@phosphor-icons/react';
 import { db } from './firebase.js';
 import { useT } from './i18n.js';
 import { CLIENT_PATHS, go, keyOf } from './router.jsx';
@@ -9,16 +9,26 @@ import CostModule from './CostModule.jsx';
 import MarketModule from './MarketModule.jsx';
 import { AdvisoryModule, SignalModule } from './Modules.jsx';
 import Team from './Team.jsx';
+import Dam from './Dam.jsx';
+import Forward, { Buyometer } from './Forward.jsx';
+import Supply from './Supply.jsx';
+import Budget from './Budget.jsx';
+import Bills from './Bills.jsx';
 
 // The prototype's tabs (Price curves, Imbalance, Uplift, Your profile, Data sources) plus Buy-or-Wait and Advisory.
 // module = the subscription module that unlocks the tab.
 const TABS = [
   { group: 'grpMarket' },
   { key: 'prices', module: 'market', icon: ChartLineUp },
+  { key: 'dam', module: 'market', icon: SunHorizon },
   { key: 'imbalance', module: 'market', icon: Scales },
+  { key: 'forward', module: 'market', icon: TrendUp },
   { key: 'uplift', module: 'market', icon: Lightning },
+  { key: 'supply', module: 'market', icon: Stack },
   { group: 'grpYou' },
   { key: 'profile', module: 'cost', icon: Calculator },
+  { key: 'budget', module: 'cost', icon: Wallet },
+  { key: 'bills', module: 'cost', icon: Receipt },
   { key: 'signal', module: 'signal', icon: Signpost },
   { key: 'advisory', module: 'advisory', icon: ChatsCircle },
   'sep',
@@ -49,12 +59,17 @@ export default function Member({ cid, role, uid, onBack, base = '', slug, adminL
   const trial = company.trial && left > 0 ? ` · ${t('trial')}: ${t('daysLeft').replace('{n}', left)}` : '';
 
   return (
-    <Shell nav={nav} active={tab} onNav={(k) => (k === 'back' ? onBack() : k === 'admin' ? go('/admin') : go(`${base}/${CLIENT_PATHS[k]}`))} title={t(`tab_${tab}`)} sub={adminLink ? company.name : `${company.name} · ${t(role)}${trial}`}>
+    <Shell nav={nav} active={tab} onNav={(k) => (k === 'back' ? onBack() : k === 'admin' ? go('/admin') : go(`${base}/${CLIENT_PATHS[k]}`))} title={t(`tab_${tab}`)} info={tab} sub={adminLink ? company.name : `${company.name} · ${t(role)}${trial}`}>
       {tab === 'team' ? (role === 'owner' ? <Team cid={cid} uid={uid} /> : <div className="empty">{t('ownersOnly')}</div>)
         : !enabled(module) ? <div className="empty">{t(expired ? 'expired' : 'locked')}</div>
+        : tab === 'dam' ? <Dam />
+        : tab === 'forward' ? <Forward />
+        : tab === 'supply' ? <Supply />
         : module === 'market' ? <MarketModule key={tab} view={tab} />
         : tab === 'profile' ? <CostModule cid={cid} uid={uid} canEdit={canEdit} />
-        : tab === 'signal' ? <SignalModule />
+        : tab === 'budget' ? <Budget cid={cid} />
+        : tab === 'bills' ? <Bills cid={cid} uid={uid} canEdit={canEdit} />
+        : tab === 'signal' ? <><Buyometer /><SignalModule /></>
         : <AdvisoryModule cid={cid} canEdit={canEdit} />}
     </Shell>
   );

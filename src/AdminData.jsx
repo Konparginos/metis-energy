@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { collection, doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { call, db } from './firebase.js';
 import { parseSeriesCSV } from '../functions/lib/cost.js';
+import { formatTariffs, parseTariffs } from './bill.js';
 import { useT, loc } from './i18n.js';
 import { RecommendedSources } from './Catalogue.jsx';
 
@@ -213,7 +214,31 @@ function TemplatePreview({ f }) {
   );
 }
 
+// Regulated charges for the Bill check page, one per line: name;basis;MV;LV.
+function Tariffs() {
+  const t = useT();
+  const cfg = useDoc('config', 'tariffs');
+  const [text, setText] = useState(null);
+  const [msg, setMsg] = useState('');
+  useEffect(() => { if (text === null && cfg) setText(formatTariffs(cfg.rows)); }, [cfg]);
+  if (text === null) return null;
+  const rows = parseTariffs(text);
+  const save = async (e) => { e.preventDefault(); await setDoc(doc(db, 'config', 'tariffs'), { rows }); setMsg(`${t('saved')} (${rows.length})`); };
+  return (
+    <form className="panel" onSubmit={save}>
+      <h3 style={{ marginTop: 0 }}>{t('tariffs')}</h3>
+      <p className="fine">{t('tariffsHelp')}</p>
+      <textarea value={text} onChange={(e) => { setText(e.target.value); setMsg(''); }} placeholder={'Network use, energy;mwh;0;0\nNetwork use, power;kw;0;0\nVAT;pct;0;0'} spellCheck={false} />
+      <button>{t('save')}</button> <span className="fine">{msg || `${rows.length} ${t('tariffRows')}`}</span>
+    </form>
+  );
+}
+
 export function FormulaTemplate() {
+  return <><FormulaForm /><Tariffs /></>;
+}
+
+function FormulaForm() {
   const t = useT();
   const cfg = useDoc('config', 'app');
   const [f, setF] = useState(null);
@@ -221,7 +246,7 @@ export function FormulaTemplate() {
   const [series, setSeries] = useState([]);
   useEffect(() => onSnapshot(collection(db, 'series'), (s) => setSeries(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.id.localeCompare(b.id)))), []);
   useEffect(() => {
-    if (!f && cfg) setF({ adminFee: cfg.adminFee ?? 0.2, gasSeries: cfg.gasSeries ?? 'ttf', powerSeries: cfg.powerSeries ?? 'power', ...{ sheet: 1, firstRow: 2, tsCol: 1, valCol: 2, unit: 'kWh', ...(cfg.template || {}) } });
+    if (!f && cfg) setF({ adminFee: cfg.adminFee ?? 0.2, lossMV: cfg.lossMV ?? 0, lossLV: cfg.lossLV ?? 0, gasSeries: cfg.gasSeries ?? 'ttf', powerSeries: cfg.powerSeries ?? 'power', ...{ sheet: 1, firstRow: 2, tsCol: 1, valCol: 2, unit: 'kWh', ...(cfg.template || {}) } });
   }, [cfg]);
   if (!f) return null;
   const num = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -229,7 +254,7 @@ export function FormulaTemplate() {
     e.preventDefault();
     const n = (k, d) => (Number.isFinite(+f[k]) ? +f[k] : d);
     await setDoc(doc(db, 'config', 'app'), {
-      adminFee: n('adminFee', 0.2), gasSeries: f.gasSeries.trim(), powerSeries: f.powerSeries.trim(),
+      adminFee: n('adminFee', 0.2), lossMV: n('lossMV', 0), lossLV: n('lossLV', 0), gasSeries: f.gasSeries.trim(), powerSeries: f.powerSeries.trim(),
       template: { sheet: n('sheet', 1), firstRow: n('firstRow', 2), tsCol: n('tsCol', 1), valCol: n('valCol', 2), unit: f.unit },
     }, { merge: true });
     setMsg(t('saved'));
@@ -239,6 +264,8 @@ export function FormulaTemplate() {
       <p className="fine">Electricity €/MWh = hourly DAM + Uplift 1 + Uplift 2 + Uplift 3 + regulator admin fee · Gas €/MWh = monthly average of the gas series</p>
       <div className="grid2">
         <label>{t('adminFee')}<input type="number" step="0.01" min="0" value={f.adminFee} onChange={num('adminFee')} /></label>
+        <label>{t('lossMV')}<input type="number" step="0.01" min="0" max="30" value={f.lossMV} onChange={num('lossMV')} /></label>
+        <label>{t('lossLV')}<input type="number" step="0.01" min="0" max="30" value={f.lossLV} onChange={num('lossLV')} /></label>
         <label>{t('gasSeries')}<SeriesSelect list={series} value={f.gasSeries} onChange={num('gasSeries')} /></label>
         <label>{t('powerSeries')}<SeriesSelect list={series} value={f.powerSeries} onChange={num('powerSeries')} /></label>
       </div>

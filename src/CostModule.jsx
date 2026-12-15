@@ -29,7 +29,7 @@ async function readRows(file, tpl) {
 }
 
 // A year of hourly readings for a two-shift plant, as in the prototype (Excel serial timestamps, 2025).
-function sampleRows(kind) {
+export function sampleRows(kind) {
   const out = [], s0 = 45658; // 1 Jan 2025, a Wednesday
   for (let i = 0; i < 8760; i++) {
     const doy = Math.floor(i / 24), hh = i % 24, dow = (3 + doy) % 7, wk = dow >= 1 && dow <= 5, sat = dow === 6, shut = doy >= 222 && doy < 236;
@@ -54,16 +54,16 @@ function downloadTemplate(tpl) {
 }
 
 // Prices a profile that is not saved (sample or fresh upload) on the server; nothing is stored.
-function useDraftPrice(cid, p) {
+function useDraftPrice(cid, p, fee) {
   const [state, setState] = useState({});
   useEffect(() => {
     if (!p) return;
     let live = true;
     setState({ busy: true });
-    call('priceDraft')({ cid, profile: { kind: p.kind, monthly: p.monthly, hourly: p.hourly } })
+    call('priceDraft')({ cid, profile: { kind: p.kind, monthly: p.monthly, hourly: p.hourly }, ...(fee != null && { fee }) })
       .then((r) => live && setState({ r: r.data }), (e) => live && setState({ err: e.message }));
     return () => { live = false; };
-  }, [cid, p]);
+  }, [cid, p, fee]);
   return state;
 }
 
@@ -76,8 +76,12 @@ export default function CostModule({ cid, uid, canEdit }) {
   const [name, setName] = useState('');
   const [msg, setMsg] = useState('');
   const [over, setOver] = useState(false);
+  const [feeText, setFeeText] = useState('');
+  const [fee, setFee] = useState(null); // the client's own regulator fee; null = the one Metis set
+  const [cfgFee, setCfgFee] = useState(0.2);
 
-  useEffect(() => onSnapshot(doc(db, 'config', 'app'), (s) => setTpl(s.data()?.template || {})), []);
+  useEffect(() => onSnapshot(doc(db, 'config', 'app'), (s) => { setTpl(s.data()?.template || {}); setCfgFee(s.data()?.adminFee ?? 0.2); }), []);
+  const commitFee = () => { const v = parseNum(feeText); setFee(typeof v === 'number' && v >= 0 && v <= 100 ? v : null); };
   useEffect(() => onSnapshot(
     query(collection(db, 'companies', cid, 'profiles'), orderBy('createdAt', 'desc')),
     (s) => setProfiles(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
@@ -89,9 +93,11 @@ export default function CostModule({ cid, uid, canEdit }) {
     setDraft(a && { ...a, kind: k });
     setName(label);
   };
-  const onFile = async (f) => {
-    if (!f) return;
-    try { load(await readRows(f, tpl), f.name.replace(/\.\w+$/, '')); } catch (err) { setMsg(`${t('noRows')} (${err.message})`); }
+  // One or more files (e.g. one per month) are read as a single profile.
+  const onFile = async (list) => {
+    const files = [...(list || [])];
+    if (!files.length) return;
+    try { load((await Promise.all(files.map((f) => readRows(f, tpl)))).flat(), files[0].name.replace(/\.\w+$/, '')); } catch (err) { setMsg(`${t('noRows')} (${err.message})`); }
   };
   const save = async () => {
     await addDoc(collection(db, 'companies', cid, 'profiles'), { name, ...draft, createdBy: uid, createdAt: serverTimestamp() });
@@ -100,6 +106,7 @@ export default function CostModule({ cid, uid, canEdit }) {
 
   return (
     <>
+      <p className="formula">{t('formulaLead')} <input type="text" inputMode="decimal" aria-label={t('adminFee')} placeholder={String(cfgFee)} value={feeText} onChange={(e) => setFeeText(e.target.value)} onBlur={commitFee} onKeyDown={(e) => e.key === 'Enter' && commitFee()} /> {t('formulaFee')}</p>
       {canEdit ? (
         <section className="panel">
           <div className="seg" style={{ marginBottom: 12 }}>{['electricity', 'gas'].map((k) => <button type="button" key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{t(k)}</button>)}</div>
@@ -107,19 +114,19 @@ export default function CostModule({ cid, uid, canEdit }) {
             className={`drop${over ? ' over' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setOver(true); }}
             onDragLeave={() => setOver(false)}
-            onDrop={(e) => { e.preventDefault(); setOver(false); onFile(e.dataTransfer.files[0]); }}
+            onDrop={(e) => { e.preventDefault(); setOver(false); onFile(e.dataTransfer.files); }}
           >
             <UploadSimple size={26} className="drop-icon" />
             <span><b>{t('chooseFile')}</b> {t('orDrop')}</span>
             <span className="fine">{t('dropHint')} <button type="button" className="link" onClick={(e) => { e.preventDefault(); downloadTemplate(tpl); }}>{t('tplLink')}</button></span>
-            <input type="file" className="vh" accept=".csv,.txt,.xlsx" onChange={(e) => onFile(e.target.files[0])} />
+            <input type="file" className="vh" multiple accept=".csv,.txt,.xlsx" onChange={(e) => onFile(e.target.files)} />
           </label>
           {msg && <p className="notice" style={{ marginTop: 12 }}>{msg}</p>}
           {draft && (
             <div className="enter">
               <Stats p={draft} />
               <ProfileCharts p={draft} />
-              <DraftResult cid={cid} p={draft} />
+              <DraftResult cid={cid} p={draft} fee={fee} />
               <div className="row" style={{ alignItems: 'end' }}>
                 <label className="grow">{t('profileName')}<input value={name} onChange={(e) => setName(e.target.value)} /></label>
                 <button onClick={save} disabled={!name}>{t('save')}</button>
@@ -129,16 +136,16 @@ export default function CostModule({ cid, uid, canEdit }) {
         </section>
       ) : <p className="fine">{t('viewOnly')}</p>}
 
-      {profiles && !profiles.length && !draft && <SampleProfile cid={cid} />}
+      {profiles && !profiles.length && !draft && <SampleProfile cid={cid} fee={fee} />}
 
       {profiles?.length > 0 && <h2 style={{ marginTop: 8 }}>{t('profiles')}</h2>}
-      <div className="stagger">{profiles?.map((p) => <Profile key={p.id} p={p} cid={cid} canEdit={canEdit} />)}</div>
+      <div className="stagger">{profiles?.map((p) => <Profile key={p.id} p={p} cid={cid} canEdit={canEdit} fee={fee} />)}</div>
     </>
   );
 }
 
 // Shown until the company saves its first profile: the prototype's sample plant, electricity and gas, priced.
-function SampleProfile({ cid }) {
+function SampleProfile({ cid, fee }) {
   const t = useT();
   const elec = useMemo(() => ({ ...aggregate(sampleRows('electricity')), kind: 'electricity' }), []);
   const gas = useMemo(() => ({ ...aggregate(sampleRows('gas')), kind: 'gas' }), []);
@@ -151,7 +158,7 @@ function SampleProfile({ cid }) {
       <h3>{t('electricity')}</h3>
       <Stats p={elec} />
       <ProfileCharts p={elec} />
-      <DraftResult cid={cid} p={elec} />
+      <DraftResult cid={cid} p={elec} fee={fee} />
       <h3>{t('gas')}</h3>
       <Stats p={gas} />
       <DraftResult cid={cid} p={gas} />
@@ -159,8 +166,8 @@ function SampleProfile({ cid }) {
   );
 }
 
-function DraftResult({ cid, p }) {
-  const { r, err, busy } = useDraftPrice(cid, p);
+function DraftResult({ cid, p, fee }) {
+  const { r, err, busy } = useDraftPrice(cid, p, p.kind === 'gas' ? null : fee);
   if (busy) return <div className="kpis"><div className="kpi skeleton" /><div className="kpi skeleton" /><div className="kpi skeleton" /></div>;
   if (err) return <p className="notice">{err}</p>;
   return r ? <Result p={p} r={r} /> : null;
@@ -195,13 +202,13 @@ function ProfileCharts({ p }) {
   );
 }
 
-function Profile({ p, cid, canEdit }) {
+function Profile({ p, cid, canEdit, fee }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const price = async () => {
     setBusy(true); setErr('');
-    try { await call('priceProfile')({ cid, pid: p.id }); } catch (e) { setErr(e.message); }
+    try { await call('priceProfile')({ cid, pid: p.id, ...(fee != null && { fee }) }); } catch (e) { setErr(e.message); }
     setBusy(false);
   };
   return (
@@ -227,6 +234,8 @@ function Result({ p, r }) {
   const t = useT();
   const months = Object.keys(r.byMonth || {}).sort();
   const official = <Conf value={t('official')} />;
+  // Results priced before the two-column table existed have no strict part.
+  const st = r.strict?.u ? r.strict : null, two = !!st && !!r.perMWhParts;
   return (
     <div className="enter">
       <div style={{ marginTop: 14 }}><Insight lines={profileInsight(t.lang, p, r)} /></div>
@@ -237,21 +246,25 @@ function Result({ p, r }) {
       </div>
       <div className="scroll">
         <table>
-          <thead><tr><th>{t('component')}</th><th>{t('priceBasis')}</th><th className="num">{t('perMWh')}</th><th className="num">€</th></tr></thead>
+          <thead>
+            {two && <tr><th colSpan="2" /><th className="num" colSpan="2">{t('colStrict')}</th><th className="num" colSpan="2">{t('colFull')}</th></tr>}
+            <tr><th>{t('component')}</th><th>{t('priceBasis')}</th>{two && <><th className="num">{t('perMWh')}</th><th className="num">€</th></>}<th className="num">{t('perMWh')}</th><th className="num">€</th></tr>
+          </thead>
           <tbody>
             {r.perMWhParts ? (
-              [['Day-ahead', 'dam', r.dam, r.damInternal ? <Conf value="internal" /> : official],
-                ['Uplift 1', 'u1', r.u[0], official], ['Uplift 2', 'u2', r.u[1], official], ['Uplift 3', 'u3', r.u[2], official],
-                [t('fee'), 'fee', (r.perMWhParts.fee || 0) * r.mwh, <span className="badge neutral">{t('fixed')}</span>]]
-                .map(([label, k, eur, basis]) => <tr key={k}><td>{label}</td><td>{basis}</td><td className="num">{fmt(r.perMWhParts[k], 2)}</td><td className="num">{fmt(eur)}</td></tr>)
+              [['Day-ahead', 'dam', r.dam, r.damInternal ? <Conf value="internal" /> : official, st?.dam],
+                ['Uplift 1', 'u1', r.u[0], official, st?.u[0]], ['Uplift 2', 'u2', r.u[1], official, st?.u[1]], ['Uplift 3', 'u3', r.u[2], official, st?.u[2]],
+                [t('fee'), 'fee', (r.perMWhParts.fee || 0) * r.mwh, <span className="badge neutral">{r.fee} €/MWh</span>, st?.fee]]
+                .map(([label, k, eur, basis, se]) => <tr key={k}><td>{label}</td><td>{basis}</td>{two && <><td className="num">{fmt(st.mwh ? se / st.mwh : null, 2)}</td><td className="num">{fmt(se)}</td></>}<td className="num">{fmt(r.perMWhParts[k], 2)}</td><td className="num">{fmt(eur)}</td></tr>)
             ) : <tr><td>{r.series}</td><td><Conf value={r.confidence} /></td><td className="num">{fmt(r.perMWh, 2)}</td><td className="num">{fmt(r.cost)}</td></tr>}
-            <tr className="total"><th colSpan="2">{t('costTotal')} ({fmt(r.mwh)} MWh)</th><th className="num">{fmt(r.perMWh, 2)}</th><th className="num">{fmt(r.cost)}</th></tr>
+            <tr className="total"><th colSpan="2">{t('costTotal')} ({two && `${fmt(st.mwh)} / `}{fmt(r.mwh)} MWh)</th>{two && <><th className="num">{fmt(st.perMWh, 2)}</th><th className="num">{fmt(st.cost)}</th></>}<th className="num">{fmt(r.perMWh, 2)}</th><th className="num">{fmt(r.cost)}</th></tr>
           </tbody>
         </table>
       </div>
       {months.length > 0 && <LineChart type="bar" title={t('monthlyCost')} unit="€" labels={months} datasets={[{ label: '€', data: months.map((m) => r.byMonth[m]), color: '--accent' }]} />}
       {r.uncoveredMWh > 0.5 && <p className="fine">{t('uncovered')}: {fmt(r.uncoveredMWh)} MWh</p>}
       {r.fallbackHours > 0 && <p className="fine">{t('fallbackNote')}: {fmt(r.fallbackHours)} h</p>}
+      {r.estMWh > 0.5 && <p className="fine">{t('estNote')}: {fmt(r.estMWh)} MWh</p>}
       <p className="fine">{t('formulaNote')} · {t('notAdvice')}</p>
     </div>
   );

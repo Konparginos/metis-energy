@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { mergeDaily, pricesFromTar } from './eex.js';
+import { curvesFor, mergeDaily, pricesFromTar } from './eex.js';
 
 // Minimal tar archive, as File Cloud's "?download" returns: 512-byte header per file, data padded to 512.
 const tar = (files) => Buffer.concat([...files.flatMap(([name, data]) => {
@@ -25,6 +25,15 @@ test('EEX month archive: front TTF month, Greek month and year, environmental fi
   ]);
   assert.deepEqual(pricesFromTar(t, '2026-10-02', '2026-10-31'), {
     ttf: { '2026-10-27': 30.9 }, gr_month: { '2026-10-27': 118 }, gr_year: { '2026-10-27': 104.5 },
+  });
+});
+
+test('forward strip: contracts placed relative to the trade date, corrections win', () => {
+  const csv = [HEAD, row('2026-10-27', 'G3BM', '202611', 30.9), row('2026-10-27', 'G3BM', '202701', 33), row('2026-10-27', 'G3BM', '202610', 29),
+    row('2026-10-27', 'G3BQ', '202701', 34, 'A'), row('2026-10-27', 'G3BQ', '202701', 35, 'B', 'CHANGE'), row('2026-10-27', 'G3BQ', '202710', 31),
+    row('2026-10-27', 'G3BY', '202701', 28), row('2026-10-27', 'G3BY', '203101', 24), row('2026-10-27', 'FEUA', '202612', 70)].join('\n');
+  assert.deepEqual(curvesFor(csv, { m: 'G3BM', q: 'G3BQ', y: 'G3BY' }), {
+    '2026-10-27': { m: [30.9, null, 33, null, null], q: [35, null, null, 31], y: [28, null, null, null, 24] },
   });
 });
 

@@ -52,8 +52,9 @@ export function localHourKey(ms) {
 }
 
 // ENTSO-E A44 day-ahead XML → { localHourKey: €/MWh } (15-minute prices averaged to the hour).
+// Pass `quarters` ({}) to also collect the 15-minute prices as { quarterKey: €/MWh }, quarterKey = hourKey * 4 + 0..3.
 // ponytail: regex over a known, flat schema; switch to an XML parser if ENTSO-E nests it differently.
-export function parseEntsoeA44(xml) {
+export function parseEntsoeA44(xml, quarters) {
   const sums = new Map();
   for (const period of xml.match(/<Period>[\s\S]*?<\/Period>/g) || []) {
     const start = Date.parse(period.match(/<start>([^<]+)<\/start>/)[1]);
@@ -67,7 +68,8 @@ export function parseEntsoeA44(xml) {
     for (let pos = 1; pos <= count; pos++) {
       if (p < pts.length && pts[p][0] === pos) last = pts[p++][1];
       if (last == null) continue;
-      const hk = localHourKey(start + (pos - 1) * step * 6e4);
+      const ms = start + (pos - 1) * step * 6e4, hk = localHourKey(ms);
+      if (quarters && step === 15) quarters[hk * 4 + new Date(ms).getUTCMinutes() / 15] = last;
       const s = sums.get(hk) || [0, 0];
       sums.set(hk, [s[0] + last, s[1] + 1]);
     }
@@ -85,7 +87,7 @@ const berlinMidnight = (y, m, d) => {
   const p = Object.fromEntries(berlin.formatToParts(new Date(guess)).map((x) => [x.type, x.value]));
   return guess - (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - guess); // CET/CEST offset of that midnight
 };
-export function parseHenexResults(rows) {
+export function parseHenexResults(rows, quarters) {
   const head = (rows[0] || []).map((h) => (typeof h === 'string' ? h.trim() : h));
   const at = (k) => head.indexOf(k);
   const [iDay, iSort, iMcp] = [at('DDAY'), at('SORT'), at('MCP')];
@@ -99,7 +101,8 @@ export function parseHenexResults(rows) {
   for (const [k, p] of mcp) {
     const [day, sort] = k.split('|');
     const start = berlinMidnight(+day.slice(0, 4), +day.slice(4, 6), +day.slice(6, 8));
-    const hk = localHourKey(start + (Number(sort) - 1) * 15 * 6e4);
+    const ms = start + (Number(sort) - 1) * 15 * 6e4, hk = localHourKey(ms);
+    if (quarters) quarters[hk * 4 + new Date(ms).getUTCMinutes() / 15] = p;
     const s = sums.get(hk) || [0, 0];
     sums.set(hk, [s[0] + p, s[1] + 1]);
   }

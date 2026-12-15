@@ -5,6 +5,8 @@ import { useT, loc } from './i18n.js';
 import LineChart from './Chart.jsx';
 import { Num } from './motion.jsx';
 import { RecommendedSources } from './Catalogue.jsx';
+import { Intraday, Res, Seg, Skeleton, ToDateTable, iptoIntraday, periodOpts, useM } from './market.jsx';
+import { byPeriod, shift } from './stats.js';
 import { HowTo, Insight, imbalanceHelp, imbalanceInsight, monthName, pricesHelp, upliftHelp, upliftInsight } from './insights.jsx';
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -24,18 +26,13 @@ export function Conf({ value }) {
   const t = useT();
   if (!value) return null;
   const v = String(value).toLowerCase();
-  const cls = v.startsWith('official') ? 'ok' : v.startsWith('internal') ? 'neutral' : v.startsWith('low') ? 'bad' : 'warnb';
+  const cls = v.startsWith('official') || value === t('official') ? 'ok' : v.startsWith('internal') ? 'neutral' : v.startsWith('low') ? 'bad' : 'warnb';
   const label = v === 'internal' ? t('internalUse') : v === 'indicative' ? t('indicative') : v.startsWith('low') ? t('lowConf') : v.startsWith('official from') ? `${t('officialFrom')} ${value.slice(14)}` : value;
   return <span className={`badge ${cls}`} title={label}>{label}</span>;
 }
 
 function resample(days, val, res) {
-  if (res === 'm') {
-    const by = {};
-    for (const d of days) (by[d.slice(0, 7)] ||= []).push(val(d));
-    const labels = Object.keys(by).sort();
-    return { labels, data: labels.map((m) => mean(by[m])) };
-  }
+  if ('mqy'.includes(res)) return byPeriod(days, val, res);
   const data = days.map(val);
   if (res === 'w') return { labels: days, data: data.map((_, i) => mean(data.slice(Math.max(0, i - 6), i + 1))) };
   return { labels: days, data };
@@ -92,7 +89,7 @@ function useMarket(range) {
       return {
         id: s.id, name: s.id === 'power' ? t('power') : s.name || s.id, unit: s.unit, color: COLORS[s.id] || ['--gas', '--ua3', '--imb'][i % 3],
         confidence: s.id === 'power' && damInternal ? 'internal' : s.confidence, note: s.note, source: s.source, updatedAt: s.updatedAt,
-        monthly, keys, last, value: monthly[last], yoy: monthly[ago] ? (monthly[last] / monthly[ago] - 1) * 100 : null,
+        monthly, keys, last, value: monthly[last], lo: Math.min(...keys.map((k) => monthly[k])), hi: Math.max(...keys.map((k) => monthly[k])), yoy: monthly[ago] ? (monthly[last] / monthly[ago] - 1) * 100 : null,
       };
     }).filter((c) => c.keys.length);
     const allMonths = data.months.filter((mo) => commodities.some((c) => c.monthly[mo] != null));
@@ -121,9 +118,6 @@ function useMarket(range) {
   }, [data, t]);
 }
 
-const Seg = ({ value, set, opts }) => <div className="seg">{opts.map(([k, l]) => <button key={k} className={value === k ? 'on' : ''} onClick={() => set(k)}>{l}</button>)}</div>;
-// Chart resolution: a select, so only the range stays as visible buttons.
-const Res = ({ value, set, opts }) => { const t = useT(); return <select className="res" aria-label={t('resolution')} value={value} onChange={(e) => set(e.target.value)}>{opts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>; };
 // Secondary chart, closed by default; drawn only once opened.
 function Fold({ title, sub, children }) {
   const [open, setOpen] = useState(false);
@@ -134,13 +128,12 @@ function Fold({ title, sub, children }) {
     </details>
   );
 }
-const Skeleton = () => <div className="kpis">{[0, 1, 2].map((i) => <div key={i} className="kpi skeleton" />)}</div>;
 
 // view: prices | imbalance | uplift | sources
 export default function MarketModule({ view }) {
   const t = useT();
   const [range, setRange] = useState('1Y');
-  const m = useMarket(view === 'sources' ? 'all' : view === 'imbalance' || view === 'uplift' ? (range === '1Y' ? '1Y' : 'all') : range);
+  const m = useMarket(view === 'sources' ? 'all' : view === 'imbalance' || view === 'uplift' ? 'all' : range);
   if (!m) return <Skeleton />;
   if (view === 'imbalance') return <Imbalance m={m} range={range} setRange={setRange} />;
   if (view === 'uplift') return <Uplift m={m} range={range} setRange={setRange} />;
@@ -189,6 +182,7 @@ function Prices({ m, range, setRange }) {
             <div className="c-meta">
               <span>{monthName(c.last, t.lang)}</span>
               {c.yoy != null && <span className={`delta ${c.yoy >= 0 ? 'up' : 'down'}`}>{c.yoy >= 0 ? '+' : ''}{c.yoy.toFixed(0)}% {t('yoy')}</span>}
+              {c.keys.length > 1 && <span className="num">{t('rangeLoHi')} {c.lo.toFixed(1)} – {c.hi.toFixed(1)}</span>}
             </div>
             <LineChart plain small unit={c.unit} labels={c.keys} datasets={[{ label: c.name, data: c.keys.map((k) => c.monthly[k]), color: c.color }]} />
           </section>
@@ -201,7 +195,7 @@ function Prices({ m, range, setRange }) {
           <Conf value={m.damInternal ? 'internal' : m.damDays.length ? t('official') : null} />
         </div>
         {m.damInternal && <p className="notice">{t('internalNote')}</p>}
-        {damChart ? <LineChart plain unit="€/MWh" {...damChart} /> : <div className="empty">{t('noData')}</div>}
+        {damChart ? <LineChart plain unit="€/MWh" name={t('dam')} {...damChart} /> : <div className="empty">{t('noData')}</div>}
       </section>
 
       {m.rebased && <Fold title={t('rebased')} sub={t('rebasedSub')}><LineChart plain unit="100 =" {...m.rebased} /></Fold>}
@@ -210,18 +204,22 @@ function Prices({ m, range, setRange }) {
 }
 
 function Imbalance({ m, range, setRange }) {
-  const t = useT();
+  const t = useT(), ms = useM();
   const [res, setRes] = useState('w');
-  const chart = m.imbDays.length && (res === 'r'
+  const load = useMemo(() => iptoIntraday([['imb', t('imbShort'), '--imb']]), [t]);
+  const cols = useMemo(() => [{ label: t('imbShort'), val: (d) => m.imb[d]?.imb }], [m, t]);
+  // The table needs the full history; the chart follows the range buttons.
+  const days = useMemo(() => (range === '1Y' && m.imbDays.length ? m.imbDays.filter((d) => d > shift(m.imbDays.at(-1), -365)) : m.imbDays), [m, range]);
+  const chart = days.length && (res === 'r'
     ? {
-      labels: m.imbDays,
+      labels: days,
       datasets: [
-        { label: '_max', data: m.imbDays.map((d) => m.imb[d].imbMax), color: '--imb', band: true },
-        { label: '_min', data: m.imbDays.map((d) => m.imb[d].imbMin), color: '--imb', borderWidth: 0 },
-        { label: t('dailyAvg'), data: m.imbDays.map((d) => m.imb[d].imb), color: '--imb' },
+        { label: '_max', data: days.map((d) => m.imb[d].imbMax), color: '--imb', band: true },
+        { label: '_min', data: days.map((d) => m.imb[d].imbMin), color: '--imb', borderWidth: 0 },
+        { label: t('dailyAvg'), data: days.map((d) => m.imb[d].imb), color: '--imb' },
       ],
     }
-    : (() => { const r = resample(m.imbDays, (d) => m.imb[d].imb, res); return { labels: r.labels, datasets: [{ label: t(`res_${res}`), data: r.data, color: '--imb' }] }; })());
+    : (() => { const r = resample(days, (d) => m.imb[d].imb, res); return { labels: r.labels, datasets: [{ label: t(`res_${res}`), data: r.data, color: '--imb' }] }; })());
   return (
     <>
       <Insight lines={imbalanceInsight(t.lang, m.imbStats, m.curMonth)} help={imbalanceHelp(t.lang)} />
@@ -237,23 +235,35 @@ function Imbalance({ m, range, setRange }) {
           <div><dt>{t('highQh')}</dt><dd><Num value={m.imbStats.hi} digits={2} suffix="€/MWh" /></dd></div>
         </dl>
         <div className="row controls">
-          <Res value={res} set={setRes} opts={[['d', t('res_d')], ['w', t('res_w')], ['m', t('res_m')], ['r', t('dailyRange')]]} />
+          <Res value={res} set={setRes} opts={[['d', t('res_d')], ['w', t('res_w')], ...periodOpts(ms, 'mqy'), ['r', t('dailyRange')]]} />
           <span className="grow" />
           <Seg value={range} set={setRange} opts={[['1Y', t('last12')], ['all', t('allPublished')]]} />
         </div>
-        {chart ? <LineChart plain unit="€/MWh" {...chart} /> : <div className="empty">{t('noData')}</div>}
+        {chart ? <LineChart plain unit="€/MWh" name={t('imbTitle')} {...chart} /> : <div className="empty">{t('noData')}</div>}
         <p className="fine">{coverageLine(t, m.coverage)}</p>
+      </section>
+      <Intraday last={m.imbDays.at(-1)} load={load} />
+      <section className="panel">
+        <div className="panel-head"><h2>{ms('table')}</h2><div className="fine">{ms('tableSub')}</div></div>
+        <ToDateTable days={m.imbDays} cols={cols} />
       </section>
     </>
   );
 }
 
 function Uplift({ m, range, setRange }) {
-  const t = useT();
+  const t = useT(), ms = useM();
   const [res, setRes] = useState('w');
-  const chart = m.imbDays.length && (() => {
-    const rs = ['u1', 'u2', 'u3'].map((k) => resample(m.imbDays, (d) => m.imb[d][k], res));
-    return { labels: rs[0].labels, datasets: rs.map((r, i) => ({ label: `${t('account')} ${i + 1}`, data: r.data, color: `--ua${i + 1}` })) };
+  const sum = (d) => (d?.u1 != null ? d.u1 + d.u2 + d.u3 : null);
+  const load = useMemo(() => iptoIntraday([...['u1', 'u2', 'u3'].map((k, i) => [k, `${t('account')} ${i + 1}`, `--ua${i + 1}`]),
+    [(d, i) => (d?.u1?.[i] != null ? d.u1[i] + d.u2[i] + d.u3[i] : null), t('total'), '--s4']]), [t]);
+  const cols = useMemo(() => [...['u1', 'u2', 'u3'].map((k, i) => ({ label: `${t('account')} ${i + 1}`, val: (d) => m.imb[d]?.[k] })), { label: t('total'), val: (d) => sum(m.imb[d]) }], [m, t]);
+  // The table needs the full history; the chart follows the range buttons.
+  const days = useMemo(() => (range === '1Y' && m.imbDays.length ? m.imbDays.filter((d) => d > shift(m.imbDays.at(-1), -365)) : m.imbDays), [m, range]);
+  const chart = days.length && (() => {
+    const rs = ['u1', 'u2', 'u3'].map((k) => resample(days, (d) => m.imb[d][k], res));
+    const tot = resample(days, (d) => sum(m.imb[d]), res);
+    return { labels: rs[0].labels, datasets: [...rs.map((r, i) => ({ label: `${t('account')} ${i + 1}`, data: r.data, color: `--ua${i + 1}` })), { label: t('total'), data: tot.data, color: '--s4', borderDash: [5, 4] }] };
   })();
   const total = m.upStats.reduce((a, s) => a + (s.month || 0), 0), totalY = m.upStats.reduce((a, s) => a + (s.year || 0), 0);
   const vs = (cur, base) => (cur != null && base ? <span className={`delta ${cur >= base ? 'up' : 'down'}`}>{cur >= base ? '+' : ''}{((cur / base - 1) * 100).toFixed(0)}% {t('vs12m')}</span> : null);
@@ -273,11 +283,16 @@ function Uplift({ m, range, setRange }) {
           {m.upStats.map((s, i) => <span key={i} style={{ flex: s.month || 0, background: `var(--ua${i + 1})` }} title={`${t('account')} ${i + 1}`} />)}
         </div>
         <div className="row controls">
-          <Res value={res} set={setRes} opts={[['d', t('res_d')], ['w', t('res_w')], ['m', t('res_m')]]} />
+          <Res value={res} set={setRes} opts={[['d', t('res_d')], ['w', t('res_w')], ...periodOpts(ms, 'mqy')]} />
           <span className="grow" />
           <Seg value={range} set={setRange} opts={[['1Y', t('last12')], ['all', t('allPublished')]]} />
         </div>
-        {chart ? <LineChart plain unit="€/MWh" {...chart} /> : <div className="empty">{t('noData')}</div>}
+        {chart ? <LineChart plain unit="€/MWh" name={t('upTitle')} {...chart} /> : <div className="empty">{t('noData')}</div>}
+      </section>
+      <Intraday last={m.imbDays.at(-1)} load={load} />
+      <section className="panel">
+        <div className="panel-head"><h2>{ms('table')}</h2><div className="fine">{ms('tableSub')}</div></div>
+        <ToDateTable days={m.imbDays} cols={cols} digits={2} />
       </section>
     </>
   );

@@ -9,6 +9,7 @@ import Member from './Member.jsx';
 import Landing from './Landing.jsx';
 import { Bare, ChromeCtx, LEGAL } from './Shell.jsx';
 import { Link, Redirect, usePath } from './router.jsx';
+import Consent from './consent.jsx';
 
 const storedLang = () => { try { return localStorage.getItem('lang') || 'el'; } catch { return 'el'; } };
 
@@ -83,6 +84,7 @@ export default function App() {
   return (
     <LangCtx.Provider value={t}>
       <ChromeCtx.Provider value={chrome}>{view}</ChromeCtx.Provider>
+      <Consent gaId={settings?.gaId} />
     </LangCtx.Provider>
   );
 }

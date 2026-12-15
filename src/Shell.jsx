@@ -3,6 +3,8 @@ import { LockSimple, List, X } from '@phosphor-icons/react';
 import { useT } from './i18n.js';
 import Logo from './Logo.jsx';
 import { Link } from './router.jsx';
+import InfoButton from './qa.jsx';
+import { reopenCookies } from './consent.jsx';
 
 // App-wide top-bar actions (language, sign in/out) and the test-mode banner, provided by App.
 export const ChromeCtx = createContext({ actions: null, banner: null, lang: null });
@@ -11,7 +13,8 @@ export const LEGAL = ['privacy', 'terms', 'disclaimer'];
 // nav: [{ key, label, icon, locked } | { group: 'label' } | 'sep']
 // Language and sign in/out live at the foot of the menu, so the page header carries only the title.
 // On phones the menu collapses behind a button in a sticky bar.
-export default function Shell({ nav, active, onNav, title, sub, children }) {
+// info: page key for the "i" Q&A button next to the title (see qa.jsx).
+export default function Shell({ nav, active, onNav, title, sub, info, children }) {
   const t = useT();
   const { actions, banner } = useContext(ChromeCtx);
   const [open, setOpen] = useState(false);
@@ -40,6 +43,7 @@ export default function Shell({ nav, active, onNav, title, sub, children }) {
             {actions}
             <div className="legal">
               {LEGAL.map((p) => <Link key={p} to={`/${p}`}>{t(p)}</Link>)}
+              <a href="#cookies" onClick={(e) => { e.preventDefault(); reopenCookies(); }}>{t('cookieSettings')}</a>
               <span className="fine">© Metis Energy</span>
             </div>
           </div>
@@ -48,7 +52,7 @@ export default function Shell({ nav, active, onNav, title, sub, children }) {
       <div className="main">
         {banner}
         <header className="topbar">
-          <h1>{title}</h1>
+          <div className="row title-row"><h1>{title}</h1>{info && <InfoButton page={info} />}</div>
           {sub && <div className="sub">{sub}</div>}
         </header>
         <div className="content">{children}</div>
@@ -71,6 +75,7 @@ export function Bare({ children }) {
       <footer className="bare-foot">
         <span className="fine">© Metis Energy</span>
         {LEGAL.map((p) => <Link key={p} to={`/${p}`}>{t(p)}</Link>)}
+        <a href="#cookies" onClick={(e) => { e.preventDefault(); reopenCookies(); }}>{t('cookieSettings')}</a>
       </footer>
     </div>
   );

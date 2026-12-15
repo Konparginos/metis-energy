@@ -11,6 +11,37 @@ export const EEX_SERIES = [
   { id: 'gr_year', file: 'SettlementPOWERDerivatives_GR_Future', code: 'FFBY', pick: 'front', name: 'Greek power base, front year (EEX)', unit: '€/MWh' },
 ];
 
+// Full forward strips for the Forward curves page and the budget: every month, quarter and year contract per trade day.
+// ponytail: quarter and year short codes (FFBQ, G3BQ, G3BY) follow EEX's naming next to the month codes in use above;
+// a code missing from the subscription simply leaves that part of the strip empty.
+export const EEX_CURVES = [
+  { id: 'gr', file: 'SettlementPOWERDerivatives_GR_Future', codes: { m: 'FFBM', q: 'FFBQ', y: 'FFBY' } },
+  { id: 'ttf', file: 'SettlementNATGASDerivatives_TTF_Future', codes: { m: 'G3BM', q: 'G3BQ', y: 'G3BY' } },
+];
+const STRIP = { m: [5, 1], q: [4, 3], y: [5, 12] }; // contracts shown, months per contract
+
+// Settlement file text → { 'YYYY-MM-DD': { m: [M+1..M+5], q: [Q+1..Q+4], y: [Y+1..Y+5] } }, null where not quoted.
+// Maturity is the first delivery month (YYYYMM); the latest Tm wins, as in settlementFor.
+export function curvesFor(csv, codes) {
+  const [head, ...lines] = csv.trim().split(/\r?\n/);
+  const col = Object.fromEntries(head.split(',').map((h, i) => [h.trim(), i]));
+  const kindOf = Object.fromEntries(Object.entries(codes).map(([k, c]) => [c, k]));
+  const seen = {}; // day → "kind|maturityIndex" → { px, tm }
+  for (const line of lines) {
+    const c = line.split(','), kind = kindOf[c[col.ShortCode]];
+    const px = Number(c[col.Px]), mat = c[col.Maturity], day = c[col.TrdDate], tm = c[col.Tm] || '';
+    if (!kind || !Number.isFinite(px) || !/^\d{6}$/.test(mat) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const key = `${kind}|${+mat.slice(0, 4) * 12 + +mat.slice(4) - 1}`, cur = (seen[day] ||= {})[key];
+    if (!cur || tm >= cur.tm) seen[day][key] = { px, tm };
+  }
+  const out = {};
+  for (const [day, px] of Object.entries(seen)) {
+    const t = +day.slice(0, 4) * 12 + +day.slice(5, 7) - 1;
+    out[day] = Object.fromEntries(Object.entries(STRIP).map(([k, [n, span]]) => [k, Array.from({ length: n }, (_, i) => px[`${k}|${(Math.floor(t / span) + i + 1) * span}`]?.px ?? null)]));
+  }
+  return out;
+}
+
 // Files in a ustar/GNU tar archive: 512-byte header (name at 0, octal size at 124), data padded to 512.
 export function untar(buf) {
   const out = [];
@@ -46,7 +77,7 @@ export function settlementFor(csv, code, pick) {
 // Reads a month's tar and returns { seriesId: { 'YYYY-MM-DD': px } } for the given date range.
 // All of a product's files are parsed together, so a correction published in a later day's file is weighed
 // against the original rows instead of overwriting that day with whatever maturity it happens to carry.
-export function pricesFromTar(tar, from, to) {
+export function pricesFromTar(tar, from, to, curves) {
   const texts = {};
   for (const { name, data } of untar(tar)) {
     const base = name.split('/').pop();
@@ -54,9 +85,11 @@ export function pricesFromTar(tar, from, to) {
     if (!m) continue;
     const day = `${m[2]}-${m[3]}-${m[4]}`;
     if (day < from || day > to) continue;
-    if (!EEX_SERIES.some((s) => s.file === m[1])) continue;
+    if (![...EEX_SERIES, ...EEX_CURVES].some((s) => s.file === m[1])) continue;
     (texts[m[1]] ||= []).push((m[5] ? gunzipSync(data) : data).toString('utf8').trim());
   }
+  // curves ({}): also filled with { 'YYYY-MM-DD': { gr: strip, ttf: strip } }
+  if (curves) for (const c of EEX_CURVES) if (texts[c.file]) for (const [d, strip] of Object.entries(curvesFor(texts[c.file].join('\n'), c.codes))) if (d >= from && d <= to) (curves[d] ||= {})[c.id] = strip;
   const out = {};
   for (const s of EEX_SERIES) {
     if (!texts[s.file]) continue;

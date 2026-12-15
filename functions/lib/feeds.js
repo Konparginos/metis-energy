@@ -3,6 +3,8 @@
 //   market/ipto/days/{YYYY-MM-DD}     96 quarter-hour values per field, + versions/
 //   market/ipto/months/{YYYY-MM}      { days: { date: daily summary } } for charts and pricing
 //   market/dam/months/{YYYY-MM}       { hours: { hourKey: €/MWh } } + versions/
+//   market/dam/quarters/{YYYY-MM}     { q: { quarterKey: €/MWh } } 15-minute day-ahead prices (from Oct 2025)
+//   market/fwd/months/{YYYY-MM}       { days: { tradeDay: { gr|ttf: { m: [5], q: [4], y: [5] } } } } forward strips
 //   series/{id}                       admin-managed series (TTF, EUA, GoO, forwards …) + versions/
 import ExcelJS from 'exceljs';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
@@ -86,7 +88,7 @@ export async function runHenex(from, to) {
   const page = await (await get('https://www.enexgroup.gr/web/guest/markets-publications-el-day-ahead-market')).text();
   const links = henexResultLinks(page).filter((l) => l.day >= from && l.day <= to);
   if (!links.length && !henexResultLinks(page).length) throw new Error('No Results files found on the HEnEx page: its layout may have changed.');
-  const hours = {};
+  const hours = {}, quarters = {};
   let filesRead = 0;
   for (const l of links) {
     const name = `${l.day.replace(/-/g, '')}_EL-DAM_Results_EN_v${String(l.version).padStart(2, '0')}`;
@@ -96,11 +98,12 @@ export async function runHenex(from, to) {
     await wb.xlsx.load(Buffer.from(await (await get(l.url)).arrayBuffer()));
     const rows = [];
     wb.worksheets[0].eachRow((r) => rows.push(r.values.slice(1)));
-    Object.assign(hours, parseHenexResults(rows));
+    Object.assign(hours, parseHenexResults(rows, quarters));
     await seen.set({ url: l.url, at: FieldValue.serverTimestamp() });
     filesRead++;
   }
   const saved = Object.keys(hours).length ? await saveDamHours(hours, 'HEnEx Day-ahead results (EL-DAM)', 'official') : { hours: 0, monthsChanged: 0 };
+  await saveDamQuarters(quarters);
   return { listed: links.length, filesRead, ...saved };
 }
 
@@ -109,16 +112,24 @@ const ymdhm = (ms) => new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 
 export async function runEntsoe(from, to) {
   const token = (await db().doc('secrets/entsoe').get()).data()?.value;
   if (!token) throw new Error('ENTSO-E API token missing: add it in Admin → Data sources.');
-  const hours = {};
+  const hours = {}, quarters = {};
   for (let a = Date.parse(from); a < Date.parse(to); a += 30 * DAY) {
     const b = Math.min(a + 30 * DAY, Date.parse(to));
     const res = await fetch(`https://web-api.tp.entsoe.eu/api?documentType=A44&contract_MarketAgreement.type=A01&in_Domain=10YGR-HTSO-----Y&out_Domain=10YGR-HTSO-----Y&periodStart=${ymdhm(a)}&periodEnd=${ymdhm(b)}&securityToken=${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(60_000) });
     const xml = await res.text();
     if (/No matching data/i.test(xml)) continue;
     if (!res.ok || !xml.includes('<Period>')) throw new Error(`ENTSO-E ${res.status}: ${xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 200)}`);
-    Object.assign(hours, parseEntsoeA44(xml));
+    Object.assign(hours, parseEntsoeA44(xml, quarters));
   }
+  await saveDamQuarters(quarters);
   return saveDamHours(hours, 'ENTSO-E Transparency (A44, Greece)', 'official');
+}
+
+// 15-minute day-ahead prices, one document per month (about 3,000 values). Latest feed wins; not versioned.
+export async function saveDamQuarters(quarters) {
+  const byMonth = {};
+  for (const [qk, p] of Object.entries(quarters)) (byMonth[isoDay(Math.floor(+qk / 4) * 36e5).slice(0, 7)] ||= {})[qk] = p;
+  for (const [ym, q] of Object.entries(byMonth)) await db().doc(`market/dam/quarters/${ym}`).set({ q }, { merge: true });
 }
 
 // Merges hourly day-ahead prices ({ localHourKey: €/MWh }) into market/dam/months, versioned.
@@ -144,16 +155,19 @@ export async function saveDamHours(hours, source, licence, note = null) {
 export async function runEex(from, to) {
   const token = (await db().doc('secrets/eex').get()).data()?.value;
   if (!token) throw new Error('EEX File Cloud access token missing: add it in Admin → Data sources.');
-  const found = {};
+  const found = {}, curves = {};
   for (let d = new Date(`${from.slice(0, 7)}-01T00:00:00Z`); d.toISOString().slice(0, 10) <= to; d.setUTCMonth(d.getUTCMonth() + 1)) {
     const ym = d.toISOString().slice(0, 7);
     const res = await fetch(`https://filecloud.eex-group.com/spr/${ym.slice(0, 4)}/${ym.slice(5)}?download`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(120_000) });
     if (res.status === 404) continue; // month not published yet
     if (res.status === 401 || res.status === 403) throw new Error(`EEX File Cloud ${res.status}: token expired or not valid for these products. Create a new one in the DataSource Hub.`);
     if (!res.ok) throw new Error(`EEX File Cloud ${res.status} for ${ym}: ${(await res.text()).slice(0, 200)}`);
-    for (const [id, days] of Object.entries(pricesFromTar(Buffer.from(await res.arrayBuffer()), from, to))) Object.assign(found[id] ||= {}, days);
+    for (const [id, days] of Object.entries(pricesFromTar(Buffer.from(await res.arrayBuffer()), from, to, curves))) Object.assign(found[id] ||= {}, days);
   }
-  const out = {};
+  const byMonth = {};
+  for (const [day, c] of Object.entries(curves)) (byMonth[day.slice(0, 7)] ||= {})[day] = c;
+  for (const [ym, days] of Object.entries(byMonth)) await db().doc(`market/fwd/months/${ym}`).set({ days }, { merge: true });
+  const out = { curveDays: Object.keys(curves).length };
   for (const s of EEX_SERIES) {
     const daily = found[s.id];
     if (!daily) { out[s.id] = 'no data (not in the subscription?)'; continue; }

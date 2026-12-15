@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test \"functions/lib/*.test.js\"",
+    "test": "node --test \"functions/lib/*.test.js\" \"src/*.test.js\"",
     "test:rules": "firebase emulators:exec --only firestore --project demo-metis \"node --test tests/rules.test.js\"",
     "deploy": "vite build && firebase deploy"
   },
@@ -15,6 +15,7 @@
     "@phosphor-icons/react": "^2.1.7",
     "chart.js": "^4.4.1",
     "firebase": "^12.6.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "read-excel-file": "^5.8.0"

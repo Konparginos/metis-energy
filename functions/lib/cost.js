@@ -100,18 +100,55 @@ export function parseSeriesCSV(text) {
 }
 
 // damAt(hourKey) → €/MWh | null, upliftAt('YYYY-MM-DD') → [u1, u2, u3] €/MWh | null
-export function priceElectricity(hourly, damAt, upliftAt, feePerMWh) {
-  const r = { mwh: 0, dam: 0, u: [0, 0, 0], fee: 0, uncoveredMWh: 0, byMonth: {} };
+// isExact(hourKey): the DAM price is a real hourly price, not a monthly fallback.
+// Totals cover the full period: hours on days without published uplift are priced at the period's average uplift
+// (estMWh). r.strict covers only the hours with an hourly DAM price and that day's uplift ("days with all data").
+export function priceElectricity(hourly, damAt, upliftAt, feePerMWh, isExact = () => true) {
+  const r = { mwh: 0, dam: 0, u: [0, 0, 0], fee: 0, uncoveredMWh: 0, estMWh: 0, byMonth: {}, strict: { mwh: 0, cost: 0, dam: 0, u: [0, 0, 0], fee: 0 } };
+  const pending = [];
+  const add = (hk, mwh, p, u) => {
+    r.mwh += mwh; r.dam += mwh * p; r.fee += mwh * feePerMWh;
+    for (let k = 0; k < 3; k++) r.u[k] += mwh * u[k];
+    const ym = dayOfHour(hk).slice(0, 7), cost = mwh * (p + u[0] + u[1] + u[2] + feePerMWh);
+    r.byMonth[ym] = (r.byMonth[ym] || 0) + cost;
+    return cost;
+  };
   hourly.kwh.forEach((kwh, i) => {
     if (kwh == null) return;
     const hk = hourly.start + i, mwh = kwh / 1000, p = damAt(hk), u = upliftAt(dayOfHour(hk));
-    if (p == null || u == null) { r.uncoveredMWh += mwh; return; }
-    r.mwh += mwh; r.dam += mwh * p; r.fee += mwh * feePerMWh;
-    for (let k = 0; k < 3; k++) r.u[k] += mwh * u[k];
-    const ym = dayOfHour(hk).slice(0, 7);
-    r.byMonth[ym] = (r.byMonth[ym] || 0) + mwh * (p + u[0] + u[1] + u[2] + feePerMWh);
+    if (p == null) { r.uncoveredMWh += mwh; return; }
+    if (u == null) { pending.push([hk, mwh, p]); return; }
+    const cost = add(hk, mwh, p, u);
+    if (isExact(hk)) { const s = r.strict; s.mwh += mwh; s.cost += cost; s.dam += mwh * p; s.fee += mwh * feePerMWh; for (let k = 0; k < 3; k++) s.u[k] += mwh * u[k]; }
   });
+  if (r.mwh) {
+    const avgU = r.u.map((x) => x / r.mwh);
+    for (const [hk, mwh, p] of pending) { add(hk, mwh, p, avgU); r.estMWh += mwh; }
+  } else for (const [, mwh] of pending) r.uncoveredMWh += mwh;
   r.cost = r.dam + r.u[0] + r.u[1] + r.u[2] + r.fee;
   r.perMWh = r.mwh ? r.cost / r.mwh : null;
+  r.strict.perMWh = r.strict.mwh ? r.strict.cost / r.strict.mwh : null;
   return r;
+}
+
+// Forward contract covering a delivery month, seen from a trade date: M+1..M+5, else the quarter, else the year.
+// curve: { m: [5], q: [4], y: [5] } as stored in market/fwd; returns { px, id } or null.
+export function forwardFor(curve, tradeDay, ym) {
+  const idx = (s) => +s.slice(0, 4) * 12 + +s.slice(5, 7) - 1;
+  const t = idx(tradeDay), x = idx(ym), k = x - t;
+  const qk = Math.floor(x / 3) - Math.floor(t / 3), yk = Math.floor(x / 12) - Math.floor(t / 12);
+  const pick = (arr, i, id) => (i >= 1 && arr?.[i - 1] != null ? { px: arr[i - 1], id: `${id}+${i}` } : null);
+  return pick(curve?.m, k <= 5 ? k : 0, 'M') || pick(curve?.q, qk <= 4 ? qk : 0, 'Q') || pick(curve?.y, yk <= 5 ? yk : 0, 'Y');
+}
+
+// Budget: the profile's consumption shape (average kWh per calendar month) over future months, priced at
+// priceAt('YYYY-MM') → { px, id } | null plus a flat adder (€/MWh: uplift, fees). Months without a price stay uncosted.
+export function budget(monthlyKWh, months, priceAt, adder = 0) {
+  const by = {};
+  for (const [ym, kwh] of Object.entries(monthlyKWh)) (by[ym.slice(5)] ||= []).push(kwh);
+  const all = Object.values(monthlyKWh), mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+  return months.map((ym) => {
+    const mwh = mean(by[ym.slice(5)] || all) / 1000, f = priceAt(ym);
+    return { ym, mwh, contract: f?.id ?? null, price: f ? f.px + adder : null, cost: f ? mwh * (f.px + adder) : null };
+  });
 }

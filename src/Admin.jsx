@@ -94,8 +94,10 @@ function Settings() {
   const [admins, setAdmins] = useState([]);
   const [email, setEmail] = useState('');
   const [result, setResult] = useState('');
+  const [ga, setGa] = useState(null);
 
   useEffect(() => onSnapshot(doc(db, 'settings', 'app'), (s) => setSettings(s.data() || {})), []);
+  const saveGa = (e) => { e.preventDefault(); setDoc(doc(db, 'settings', 'app'), { gaId: (ga ?? '').trim().toUpperCase() }, { merge: true }).then(() => setResult(t('saved'))); };
   useEffect(() => onSnapshot(collection(db, 'admins'), (s) => setAdmins(s.docs.map((d) => ({ id: d.id, ...d.data() })))), []);
 
   const toggle = (on) => {
@@ -126,6 +128,12 @@ function Settings() {
       <form onSubmit={add} className="row" style={{ alignItems: 'end' }}>
         <label className="grow">{t('email')}<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <button>{t('addAdmin')}</button>
+      </form>
+      <h3>{t('gaTitle')}</h3>
+      <p className="fine">{t('gaHelp')} <a href="https://analytics.google.com/" target="_blank" rel="noreferrer">analytics.google.com</a></p>
+      <form onSubmit={saveGa} className="row" style={{ alignItems: 'end' }}>
+        <label className="grow">{t('gaId')}<input pattern="[Gg]-[A-Za-z0-9]+|" placeholder="G-XXXXXXXXXX" value={ga ?? settings.gaId ?? ''} onChange={(e) => setGa(e.target.value)} /></label>
+        <button>{t('save')}</button>
       </form>
       {result && <p className="notice break">{result}</p>}
     </section>

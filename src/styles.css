@@ -180,6 +180,25 @@ details > summary::-webkit-details-marker { display: none; }
 .chart { margin: 0 0 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 16px 18px 12px; box-shadow: var(--shadow); }
 .chart figcaption { font-weight: 600; margin-bottom: 10px; font-size: 0.9rem; }
 .chart-box { position: relative; height: 260px; }
+/* Info Q&A, Buyometer meter, formula line, cookie banner, pickable table rows */
+.title-row { gap: 8px; flex-wrap: nowrap; }
+.info-btn { padding: 5px; border-radius: 50%; color: var(--accent); }
+dialog.qa { width: min(640px, calc(100vw - 32px)); max-height: 82dvh; border: 1px solid var(--line); border-radius: var(--r-panel); padding: 22px 24px; color: var(--ink); box-shadow: 0 30px 80px #0B3D4C40; }
+dialog.qa::backdrop { background: #0B3D4C66; backdrop-filter: blur(2px); }
+.qa-item h3 { margin: 16px 0 4px; }
+.qa-item p { margin: 0; color: var(--muted); }
+.meter { display: grid; gap: 6px; margin-top: 10px; }
+.meter-bar { display: flex; gap: 3px; height: 8px; }
+.meter-bar span { flex: 1; border-radius: 999px; }
+.meter b { font-size: 1.05rem; letter-spacing: .04em; }
+.formula { color: var(--muted); font-size: 0.86rem; margin: 0 0 14px; }
+.formula input { width: 72px; padding: 4px 8px; text-align: right; }
+table.pick tbody tr { cursor: pointer; }
+table.pick tbody tr.on td { background: var(--accent-soft); }
+.cookie { position: fixed; z-index: 50; left: 16px; right: 16px; bottom: 16px; max-width: 720px; margin: 0 auto; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-panel); padding: 14px 18px; box-shadow: 0 12px 40px #0B3D4C33; }
+.cookie p { margin: 0; flex: 1 1 320px; font-size: 0.86rem; }
+.chart-dl { display: flex; margin-left: auto; font-size: 0.76rem; color: var(--faint); }
+.chart-dl:hover { color: var(--accent); }
 .charts2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 0 16px; }
 @media (max-width: 560px) { .charts2 { grid-template-columns: 1fr; } }
 

@@ -4,7 +4,7 @@ import { defineSecret } from 'firebase-functions/params';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { isoDay, runEex, runEntsoe, runHenex, runIpto, runUrlSeries, saveDamHours, saveSeries, track } from './lib/feeds.js';
-import { priceElectricity, priceMonthly } from './lib/cost.js';
+import { budget, forwardFor, priceElectricity, priceMonthly } from './lib/cost.js';
 import { adminRecipients, getConfig, provider, sendMail } from './lib/email.js';
 import { ADMIN_ALERTS, SAMPLE, hasTemplate } from './lib/templates.js';
 import { initializeApp } from 'firebase-admin/app';
@@ -215,7 +215,8 @@ async function requireCostAccess(req, cid) {
 }
 
 // p: { kind, monthly: { ym: kWh }, hourly: { start, kwh[] } } as produced by aggregate().
-async function computePrice(p) {
+// fee: the client's own regulator admin fee (€/MWh); otherwise the one set in Admin → Formula.
+async function computePrice(p, feeIn) {
   const db = getFirestore();
   const config = (await db.doc('config/app').get()).data() || {};
   const months = Object.keys(p.monthly || {});
@@ -231,7 +232,7 @@ async function computePrice(p) {
     };
     result = { ...priceMonthly(p.monthly, monthAvg), series: s.name || seriesId, confidence: s.confidence || null };
   } else {
-    const fee = Number(config.adminFee ?? 0.2);
+    const fee = typeof feeIn === 'number' && feeIn >= 0 && feeIn <= 100 ? feeIn : Number(config.adminFee ?? 0.2);
     const read = (col) => Promise.all(months.map((ym) => db.doc(`market/${col}/months/${ym}`).get()));
     const [dam, ipto] = await Promise.all([read('dam'), read('ipto')]);
     const hours = Object.assign({}, ...dam.map((d) => d.data()?.hours || {}));
@@ -246,7 +247,7 @@ async function computePrice(p) {
       if (v != null) fallbackHours++;
       return v ?? null;
     };
-    const r = priceElectricity(p.hourly, damAt, (day) => (days[day] && days[day].u1 != null ? [days[day].u1, days[day].u2, days[day].u3] : null), fee);
+    const r = priceElectricity(p.hourly, damAt, (day) => (days[day] && days[day].u1 != null ? [days[day].u1, days[day].u2, days[day].u3] : null), fee, (hk) => hours[hk] != null);
     const per = (x) => (r.mwh ? x / r.mwh : null);
     result = { ...r, fee, fallbackHours, damInternal: internal, perMWhParts: { dam: per(r.dam), u1: per(r.u[0]), u2: per(r.u[1]), u3: per(r.u[2]), fee: r.mwh ? fee : null } };
   }
@@ -255,27 +256,57 @@ async function computePrice(p) {
 }
 
 export const priceProfile = onCall(async (req) => {
-  const { cid, pid } = req.data || {};
+  const { cid, pid, fee } = req.data || {};
   if (typeof pid !== 'string') throw new HttpsError('invalid-argument', 'Profile required.');
   await requireCostAccess(req, cid);
   const pref = getFirestore().doc(`companies/${cid}/profiles/${pid}`);
   const p = (await pref.get()).data();
   if (!p) throw new HttpsError('not-found', 'Profile not found.');
-  const result = await computePrice(p);
+  const result = await computePrice(p, fee);
   await pref.update({ result });
   return result;
 });
 
 // Prices a profile that is not saved (the sample, or a file before the user saves it). Nothing is stored.
 export const priceDraft = onCall(async (req) => {
-  const { cid, profile } = req.data || {};
+  const { cid, profile, fee } = req.data || {};
   await requireCostAccess(req, cid);
   const kwh = profile?.hourly?.kwh;
   if (!['electricity', 'gas'].includes(profile?.kind) || !Number.isInteger(profile?.hourly?.start) || !Array.isArray(kwh) || kwh.length > 20000
     || typeof profile.monthly !== 'object' || Object.keys(profile.monthly).length > 30) {
     throw new HttpsError('invalid-argument', 'Profile must be electricity or gas, at most about two years of hourly data.');
   }
-  return computePrice(profile);
+  return computePrice(profile, fee);
+});
+
+// Budget: a profile's monthly consumption shape over the coming years, priced on the latest stored forward strip
+// (Greek power base or TTF) plus, for electricity, the 12-month average uplift and the regulator fee.
+export const budgetProfile = onCall(async (req) => {
+  const { cid, kind, monthly, years = 3, fee: feeIn } = req.data || {};
+  await requireCostAccess(req, cid);
+  const entries = Object.entries(monthly || {});
+  if (!['electricity', 'gas'].includes(kind) || !entries.length || entries.length > 40 || !entries.every(([k, v]) => /^\d{4}-\d{2}$/.test(k) && Number.isFinite(v) && v >= 0)
+    || ![1, 2, 3, 4, 5].includes(years)) throw new HttpsError('invalid-argument', 'Monthly consumption (kWh per YYYY-MM) and 1 to 5 years are required.');
+  const db = getFirestore(), id = kind === 'gas' ? 'ttf' : 'gr';
+  const ymBack = (i) => { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - i); return d.toISOString().slice(0, 7); };
+  let trade, curve;
+  for (let i = 0; i < 3 && !curve; i++) {
+    const days = (await db.doc(`market/fwd/months/${ymBack(i)}`).get()).data()?.days || {};
+    trade = Object.keys(days).filter((d) => days[d][id]).sort().at(-1);
+    curve = trade && days[trade][id];
+  }
+  if (!curve) throw new HttpsError('failed-precondition', 'No forward curve is stored yet. Metis collects it daily once the EEX feed is connected.');
+  let uplift = 0, fee = 0;
+  if (kind === 'electricity') {
+    const config = (await db.doc('config/app').get()).data() || {};
+    fee = typeof feeIn === 'number' && feeIn >= 0 && feeIn <= 100 ? feeIn : Number(config.adminFee ?? 0.2);
+    const months = await Promise.all(Array.from({ length: 12 }, (_, i) => db.doc(`market/ipto/months/${ymBack(i)}`).get()));
+    const totals = months.flatMap((m) => Object.values(m.data()?.days || {})).filter((d) => d.u1 != null).map((d) => d.u1 + d.u2 + d.u3);
+    uplift = totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : 0;
+  }
+  const t = new Date(`${trade.slice(0, 7)}-01T00:00:00Z`);
+  const months = Array.from({ length: years * 12 }, (_, i) => new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1 + i, 1)).toISOString().slice(0, 7));
+  return { trade, uplift, fee, rows: budget(monthly, months, (ym) => forwardFor(curve, trade, ym), uplift + fee) };
 });
 
 // Manual import of hourly day-ahead prices, e.g. a licensed file or the prototype's data.

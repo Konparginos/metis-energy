@@ -4,6 +4,7 @@ rules_version = '2';
 //   companies/{cid}                 { name, modules: { market, cost, signal, advisory }, validUntil }
 //   companies/{cid}/members/{uid}   { email, role: owner | analyst | viewer }  → mirrored into auth claims { cid, role }
 //   companies/{cid}/profiles/{pid}  saved consumption profiles and results
+//   companies/{cid}/bills/{bid}     supplier bills checked by the client (figures only, no file)
 //   market/{series}/months/{ym}     market data, written only by Cloud Functions
 //   settings/app                    { authRequired }  → while not true, everyone is treated as admin (pre-launch testing)
 //   admins/{uid}                    { email }  list of Metis admins, written by Cloud Functions
@@ -61,6 +62,14 @@ service cloud.firestore {
       match /profiles/{pid} {
         allow read: if isAdmin() || (inCompany(cid) && hasModule('cost'));
         allow create, update: if isAdmin() || (inCompany(cid) && canEdit() && hasModule('cost')
+          && request.resource.data.createdBy == request.auth.uid);
+        allow delete: if isAdmin() || (inCompany(cid) && canEdit());
+      }
+
+      // Bill checks: same access as profiles; the figures cannot be edited after saving.
+      match /bills/{bid} {
+        allow read: if isAdmin() || (inCompany(cid) && hasModule('cost'));
+        allow create: if isAdmin() || (inCompany(cid) && canEdit() && hasModule('cost')
           && request.resource.data.createdBy == request.auth.uid);
         allow delete: if isAdmin() || (inCompany(cid) && canEdit());
       }

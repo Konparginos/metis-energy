@@ -52,6 +52,7 @@ export function AdvisoryModule({ cid, canEdit }) {
 
   return (
     <>
+      <section className="panel inset"><h2>{t('advIntroH')}</h2><p style={{ margin: 0 }}>{t('advIntro')}</p></section>
       {canEdit && (
         <details className="panel fold">
           <summary><h2>{t('newRequest')}</h2></summary>
