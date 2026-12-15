@@ -7,7 +7,16 @@ import { useT } from './i18n.js';
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FONT = 'Manrope'; // brand typeface, tabular figures come from the font
 
-// Saves the chart as a PNG on white, with its title and the Metis logo as a watermark across the middle and in the corner.
+const RATIO = 1530 / 371; // the logo file's own proportions
+const logo = Object.assign(new Image(), { src: logoUrl });
+// Draws the Metis logo across the middle of every chart, inside the canvas, so a screenshot carries it too.
+const watermark = { id: 'watermark', afterDraw({ ctx, chartArea: a }) {
+  if (!logo.complete || !logo.naturalWidth || !a) return;
+  const w = Math.min(a.width * 0.45, a.height * 0.6 * RATIO), h = w / RATIO;
+  ctx.save(); ctx.globalAlpha = 0.1; ctx.drawImage(logo, a.left + (a.width - w) / 2, a.top + (a.height - h) / 2, w, h); ctx.restore();
+} };
+
+// Saves the chart (already watermarked) as a PNG on white, with its title and the Metis logo in the corner.
 async function exportPng(canvas, title) {
   const k = canvas.width / canvas.clientWidth, pad = 20 * k, head = title ? 30 * k : 0;
   const out = Object.assign(document.createElement('canvas'), { width: canvas.width + pad * 2, height: canvas.height + pad * 2 + head + 22 * k });
@@ -15,12 +24,8 @@ async function exportPng(canvas, title) {
   c.fillStyle = '#fff'; c.fillRect(0, 0, out.width, out.height);
   if (title) { c.fillStyle = '#0B3D4C'; c.font = `600 ${15 * k}px ${FONT}`; c.fillText(title, pad, pad + 14 * k); }
   c.drawImage(canvas, pad, pad + head);
-  const logo = new Image();
-  logo.src = logoUrl;
   await logo.decode();
-  const ratio = 1530 / 371; // the logo file's own proportions
-  const w = out.width * 0.42, h = w / ratio;
-  c.globalAlpha = 0.1; c.drawImage(logo, (out.width - w) / 2, (out.height - h) / 2, w, h);
+  const ratio = RATIO;
   c.globalAlpha = 0.9; c.drawImage(logo, out.width - pad - 16 * k * ratio, out.height - pad - 12 * k, 16 * k * ratio, 16 * k);
   c.globalAlpha = 1; c.fillStyle = '#6F7F82'; c.font = `${10.5 * k}px ${FONT}`;
   c.fillText(`metis-energy.web.app · ${new Date().toISOString().slice(0, 10)}`, pad, out.height - pad);
@@ -41,6 +46,7 @@ export default function LineChart({ title, sub, labels, datasets, unit, type = '
     const v = (n) => css.getPropertyValue(n).trim();
     const chart = new Chart(ref.current, {
       type,
+      plugins: [watermark],
       data: {
         labels,
         datasets: datasets.map(({ color, band, ...d }) => ({
@@ -65,6 +71,7 @@ export default function LineChart({ title, sub, labels, datasets, unit, type = '
     });
     let live = true;
     document.fonts?.load(`12px ${FONT}`).then(() => live && chart.update('none'));
+    logo.decode().then(() => live && chart.draw(), () => {});
     return () => { live = false; chart.destroy(); };
   }, [labels, datasets, unit, type, small, allTicks]);
   return (
